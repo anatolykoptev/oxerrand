@@ -1,0 +1,34 @@
+[Published: 2026-07-26T16:26:43+00:00 | Lang: en_US]
+Table Of Contents
+
+*   Key Takeaways
+* What Happens During a TLS 1.3 Handshake, Step-by-Step?
+* How is TLS 1.3 Different From TLS 1.2?
+* What is a TLS Handshake Failure and What Causes It?
+* How Does Mutual TLS Change the Handshake?
+* How Encryption Consulting Helps
+* Frequently Asked Questions
+* Keep Every TLS Handshake Running Smoothly
+## More Topics
+
+A TLS handshake is the negotiation process a client and server perform before exchanging encrypted data, in which they agree on a TLS version and cipher suite, verify the server’s certificate, and establish shared session keys.
+
+A TLS handshake is the sequence of messages a client and server exchange to establish a secure connection. It negotiates the TLS version and cipher suite, authenticates the server (and optionally the client) using anX.509 certificate, and derives shared session keys, all before any application data is sent.
+
+## Key Takeaways
+
+* TLS 1.3, defined in RFC 8446, reduced the handshake to a single round trip, down from two round trips in TLS 1.2, cutting connection setup latency roughly in half.
+* The handshake’s core job is threefold: agree on cryptographic parameters, authenticate the server via its certificate, and derive session keys through a key exchange, most commonly ECDHE.
+* Mutual TLS (mTLS) extends the standard handshake by also requiring the client to present a certificate, authenticating both sides of the connection.
+* TLS 1.3 removed support for static RSA key exchange and older ciphers, making forward secrecy (via ephemeral Diffie-Hellman) mandatory rather than optional.
+* A handshake fails immediately if the server’s certificate is expired, is not trusted by the client, or does not match the requested domain name (SNI mismatch).
+
+## What Happens During a TLS 1.3 Handshake, Step-by-Step?
+
+1. ClientHello: the client sends the TLS versions and cipher suites it supports, along with a random value and a preliminary key share.
+2. ServerHello: the server picks a TLS version and cipher suite from the client’s list and sends its own key share.
+3. Certificate: the server sends its X.509 certificate chain so the client can verify its identity against a trusted CA.
+4. CertificateVerify: the server proves it holds the private key matching its certificate by signing the handshake transcript so far.
+5. Finished: both sides compute session keys from the exchanged key shares and confirm the handshake with a MAC over the transcript.
+6. Application data: encrypted data now flows using the negotiated session keys, all within a single round trip from the client’s first message.
+

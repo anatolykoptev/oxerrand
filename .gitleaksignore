@@ -1,0 +1,14 @@
+# Historical gitleaks findings reviewed as false positives. Fingerprints are
+# <commit>:<path>:<rule>:<line>, so a full-history scan stays clean.
+
+# Function name LinkedInJobsToSearxngResults matched the linkedin-client-secret rule; no credential.
+bdd40c3d7df312cd90e6a153213a3c8dcd8d46d8:internal/engine/linkedin.go:linkedin-client-secret:389
+fe8950f83871e60a4f7f900ee69902c18a223421:internal/engine/jobs/linkedin.go:linkedin-client-secret:443
+
+# Placeholder strings in the secret-redaction test table (sk-proj1234567890abcdefgh, sk-test...); not real keys.
+711bba70e64e79423aa3beecb5797624eb4c5735:internal/engine/gitingest_test.go:generic-api-key:511
+711bba70e64e79423aa3beecb5797624eb4c5735:internal/engine/gitingest_test.go:generic-api-key:517
+
+# Revoked Google API key, verified invalid with the provider on 2026-12-10 PT; history kept intentionally.
+daa42d35eef32b3c18a61194c26606804604c87f:deploy/stdio.sh:gcp-api-key:4
+daa42d35eef32b3c18a61194c26606804604c87f:deploy/smart-search-mcp.service:gcp-api-key:9

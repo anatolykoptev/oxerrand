@@ -1,0 +1,37 @@
+{
+ "query": "git rebase vs git merge",
+ "mode": "pro",
+ "results": [
+  {
+   "title": "Merging vs. Rebasing | Atlassian Git Tutorial",
+   "url": "https://atlassian.com/git/tutorials/merging-vs-rebasing",
+   "description": "",
+   "snippet": "The easiest option is to merge the `main` branch into the feature branch using something like the following:\n```\ngit checkout feature\ngit merge main\n```\nOr, you can condense this to a one-liner:\n```\ngit merge feature main\n```\nThis creates a",
+   "published_at": "2025-12-15T16:54:19Z",
+   "acquired_at": "2026-11-12T15:56:47Z"
+  },
+  {
+   "title": "When do you use Git rebase instead of Git merge?",
+   "url": "https://stackoverflow.com/questions/804115/git-rebase-vs-git-merge",
+   "description": "",
+   "snippet": "## Short Version\n- Merge takes all the changes in one branch and merges them into another branch in one commit.\n- Rebase says I want the point at which I branched to move to a new starting point\nSo when do you use either one?\n### Merge\n- Let's say you have created a branch for the purpose of developing a single feature. When you want to bring those changes back to master, you probably want **merge**.\n### Rebase\n- A second scenario would be if you started doing some development and then another developer made an unrelated change. You probably want to pull and then **rebase** to base your changes from the current version from the repository.\n**Squashing**: All commits are preserved in both cases (for example: \"add feature\", then \"typo\", then \"oops typo again\"...). Commits can be combined into a single commits by squashing. Squashing can be done as part of a merge or rebase operation (--squash flag), in which case it's often called a squash-merge or a squash-rebase.\n**Pull Requests**: Popular git servers (Bitbucket, GitLab, GitHub, etc...) allow to configure how pull requests are merged on a per-repo basis. the UI may show a \"Merge\" button by convention but the button can do any operations with any flags (keywords: merge, rebase, squash, fast-forward).\n##\n@Rob mentioned maintaining interim commits when merging. I believe by default merging branch B (a feature branch you've been working on) into branch M (the master branch) will create one commit in M for each commit that was made in B since the two diverged. But if you merge using the --squash option, all of the commits made on branch B will be \"lumped together\" and merged as a single commit on branch M, keeping the log on your master branch nice and clean. Squashing is probably what you want if you have numerous developers working independently and merging back into master.\n\nIt's simple. With rebase you say to use another branch as the new **base** for your work.\nIf you have, for example, a branch `master`, you create a branch to implement a new feature, and say you name it `cool-feature`, of course, the master branch is the base for your new feature.\nNow, at a certain point, you want to add the new feature you implemented in the `master` branch. You could just switch to `master` and merge the `cool-feature` branch:\n```\n$ git checkout master $ git merge cool-feature\n```\nBut this way a new dummy commit is added. If you want to avoid spaghetti-history you can **rebase**:\n```\n$ git checkout cool-feature $ git r",
+   "published_at": "2009-04-29T20:26:35Z",
+   "acquired_at": "2026-05-29T09:06:02Z"
+  },
+  {
+   "title": "Git Merge vs Git Rebase: Pros, Cons, and Best Practices",
+   "url": "https://datacamp.com/blog/git-merge-vs-git-rebase",
+   "description": "",
+   "snippet": "Looking for a quick answer?\n- Git merge preserves complete development history by creating new commits that combine branches without altering existing commits.\n- Git rebase rewrites history by replaying commits from one branch onto another,",
+   "published_at": "2025-06-18T22:00:00Z",
+   "acquired_at": "2026-09-04T10:48:48Z"
+  },
+  {
+   "title": "Git Rebase vs. Merge: Which to Use? | Built In",
+   "url": "https://builtin.com/software-engineering-perspectives/git-rebase-vs-merge",
+   "description": "",
+   "snippet": "- **Git Rebase:** Rebasing in Git integrates a change from the base of the feature branch to the master branch’s endpoint. It’s useful for streamlining complex histories.\n- **Git Merge:** Merging takes the contents of the feature branch and",
+   "acquired_at": "2026-11-07T06:14:16Z"
+  }
+ ]
+}

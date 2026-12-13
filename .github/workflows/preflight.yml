@@ -1,0 +1,455 @@
+name: preflight
+
+# Pre-merge build/test gate for the public snapshot. Runs on GitHub-hosted ARM
+# runners: a public repository must never run fork-PR code on a host we own.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+
+jobs:
+  # docs-gate: gate-skip decider (docs_only | release_only | tested_tree). Outputs: skip, reason;
+  # `docs_only` is the legacy name of `skip` (every gated job's `if:` still reads it) and carries the same value for every reason.
+  # A doc is a doc only if no code reads it: a changed `.md`/`docs/` path that a non-doc
+  # tracked file names (test, embed, build script) is reclassified as code, and the job log
+  # says which file referenced it. Glob/dir reads the scan cannot see: --not-doc / --skip-job.
+  docs-scope:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      skip: ${{ steps.scope.outputs.skip }}
+      reason: ${{ steps.scope.outputs.reason }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          AFTER: ${{ github.sha }}
+          SERVER: ${{ github.server_url }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          WF_REF: ${{ github.workflow_ref }}
+          TREE_SKIP: "1"
+          GATE_JOBS: |
+            preflight
+        run: |
+          # skip=true only on a positive, complete answer; every doubt means full CI.
+          # Authenticated GET; the token reaches curl through its stdin config, never argv
+          # (/proc/<pid>/cmdline is world-readable on a shared runner box).
+          api() { printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -fsS --retry 2 -K - -H "Accept: application/vnd.github+json" "$1"; }
+          # per-repo paths that look like docs but are product (--not-doc): code, whatever else they match
+          product_path() {
+            case "$1" in
+            esac
+            return 1
+          }
+          is_doc() {
+            product_path "$1" && return 1
+            case "$1" in
+              *.md | docs/* | doc/* | LICENSE | LICENSE.* | LICENSE-* | COPYING | NOTICE | AUTHORS) return 0 ;;
+              .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE* | .github/CODEOWNERS) return 0 ;;
+            esac
+            return 1
+          }
+          # files only a release-please PR rewrites (and whose merge ships no code change); the
+          # per-repo names are compared literally, never as a case pattern
+          release_file() {
+            local p
+            case "$1" in
+              .release-please-manifest.json) return 0 ;;
+            esac
+            return 1
+          }
+          # release-please's own JSON names the manifest and extra files to update them, not to read them;
+          # a workflow that names them is a reader like any other (an extra run, the safe direction)
+          release_reader() {
+            case "$1" in
+              release-please-config.json | .release-please-manifest.json) return 0 ;;
+            esac
+            return 1
+          }
+          why=
+          LIST=
+          touched() { # every touched path (rename sources included); non-zero on any doubt
+            local url page=1 resp n part total=0
+            case "$EVENT" in
+              pull_request) url="$API/repos/$REPO/pulls/$PR/files" ;;
+              push)
+                [ -n "${BEFORE//0/}" ] || { why="push without a usable before sha"; return 1; }
+                url="$API/repos/$REPO/compare/$BEFORE...$AFTER" ;;
+              *) why="event $EVENT"; return 1 ;;
+            esac
+            while :; do
+              resp=$(api "$url?per_page=100&page=$page") || { why="API error on page $page"; return 1; }
+              if [ "$EVENT" = push ] && [ "$page" = 1 ]; then
+                [ "$(jq -r .status <<<"$resp")" = ahead ] || { why="push is not a fast-forward"; return 1; }
+              fi
+              # a compare page past the first that carries no file list is the cap talking, not an empty page
+              if [ "$EVENT" = push ] && [ "$page" -gt 1 ]; then
+                [ "$(jq -r '(.files | type) == "array"' <<<"$resp")" = true ] || { why="compare page $page has no file list (file cap)"; return 1; }
+              fi
+              n=$(jq -r '(if type == "array" then . else .files end) | length' <<<"$resp") || { why="unreadable page $page"; return 1; }
+              [[ $n =~ ^[0-9]+$ ]] || { why="unreadable page $page"; return 1; }
+              total=$((total + n))
+              part=$(jq -r '(if type == "array" then . else .files end) | .[] | .filename, (.previous_filename // empty)' <<<"$resp") || { why="unreadable page $page"; return 1; }
+              LIST+=$part$'\n'
+              # compare lists at most 300 files, page one included: 300 or more is a truncated list
+              if [ "$EVENT" = push ] && [ "$total" -ge 300 ]; then why="push lists $total files (compare file cap)"; return 1; fi
+              [ "$n" -ge 100 ] || { why=; return 0; }
+              page=$((page + 1))
+              [ "$page" -le 30 ] || { why="3000 files or more"; return 1; }
+            done
+          }
+          # --- reference-aware pass: a doc that code reads is code ----------------------------
+          scratch=
+          cleanup() { if [ -n "$scratch" ] && [ -d "$scratch" ]; then rm -rf -- "$scratch"; fi; return 0; }
+          trap cleanup EXIT
+          # packaging manifests name README/CHANGELOG to ship it, not to read it
+          pkg_manifest() {
+            case "${1##*/}" in
+              Cargo.toml | Cargo.lock | package.json | package-lock.json | pnpm-lock.yaml | pyproject.toml | setup.py | setup.cfg | MANIFEST.in | composer.json | *.gemspec | Dockerfile* | .goreleaser.y*ml | release-please-config.json) return 0 ;;
+            esac
+            return 1
+          }
+          community_file() {
+            case "$1" in
+              README | README.* | CHANGELOG | CHANGELOG.* | CHANGES | CHANGES.* | CONTRIBUTING | CONTRIBUTING.* | CODE_OF_CONDUCT | CODE_OF_CONDUCT.* | SECURITY | SECURITY.* | LICENSE | LICENSE.* | LICENCE | LICENCE.* | COPYING | NOTICE | AUTHORS) return 0 ;;
+            esac
+            return 1
+          }
+          ref_tree() { # shallow copies of the tree CI would test (refs/ci/new) and of the tree the change started from (refs/ci/old) in $scratch; non-zero on any doubt
+            local rev old tw=
+            case "$EVENT" in
+              pull_request) rev="refs/pull/$PR/merge"; old=$BASE_SHA ;;
+              *) rev="$AFTER"; old=$BEFORE ;;
+            esac
+            [ -n "${old//0/}" ] || { why="no base commit to read the old tree from"; return 1; }
+            command -v timeout >/dev/null 2>&1 && tw="timeout 120"
+            scratch=$(mktemp -d) || { why="no scratch dir"; return 1; }
+            git -C "$scratch" init -q || { why="git init failed"; return 1; }
+            # the token travels in the environment, never argv (/proc/<pid>/cmdline is world-readable)
+            tree_fetch() {
+              GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$SERVER/.extraheader" \
+                GIT_CONFIG_VALUE_0="Authorization: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" \
+                $tw git -C "$scratch" fetch -q --depth=1 --no-tags "$SERVER/$REPO.git" "$1"
+            }
+            # the old tree first: the last fetch owns FETCH_HEAD, which every reader below uses
+            tree_fetch "+$old:refs/ci/old" || { why="old tree fetch failed ($old)"; return 1; }
+            tree_fetch "$rev" || { why="tree fetch failed ($rev)"; return 1; }
+          }
+          # A doc is a plain file. An executable, a symlink or a submodule at a doc path is code that a
+          # reader the scan cannot see (a glob, a directory walk, a shell exec) can run. The git mode
+          # of every changed path is read from the tree CI would test AND from the tree it came from
+          # (a deleted or renamed-away path only exists in the old one); a path found in neither is doubt.
+          plain_files() { # 0 only when every changed path is a regular file (100644) wherever it exists
+            local f t ent mode seen
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              seen=0
+              for t in refs/ci/old FETCH_HEAD; do
+                ent=$(git --literal-pathspecs -C "$scratch" ls-tree "$t" -- "$f") || { why="ls-tree failed for $f"; return 1; }
+                [ -n "$ent" ] || continue
+                seen=1; mode=${ent%% *}
+                [ "$mode" = 100644 ] || { why="$f has git mode $mode (a doc is a plain 100644 file)"; return 1; }
+              done
+              [ "$seen" = 1 ] || { why="$f is in neither tree: its git mode is unknown"; return 1; }
+            done <<<"$LIST"
+            return 0
+          }
+          # ignore lists name files to leave out, never to read
+          ignore_file() {
+            case "${1##*/}" in .gitignore | .dockerignore | .npmignore | .prettierignore | .eslintignore | .gitattributes | .gitleaksignore | .markdownlintignore) return 0 ;; esac
+            return 1
+          }
+          # third-party trees carry their own README/LICENSE/CHANGELOG mentions; they never read ours
+          vendored() {
+            case "$1" in
+              vendor/* | */vendor/* | node_modules/* | */node_modules/* | third_party/* | */third_party/*) return 0 ;;
+            esac
+            return 1
+          }
+          # Does file $1 carry $2 on a line that is code? 0 = yes, 1 = no, 2 = the check itself failed
+          # (a failed reader must never read as "no": the caller turns 2 into full CI). A comment
+          # line ("// see CLAUDE.md") names a doc without reading it; directives that read ARE live
+          # (//go:embed, #[doc = include_str!]). An occurrence inside an http(s)/ftp URL is a link,
+          # not a read. $3 = 1 (a dotless name such as LICENSE or CNAME, an English word or a bare
+          # file name) additionally needs a read-ish directive on the line.
+          live_mention() {
+            local blob rc=0
+            blob=$(git -C "$scratch" cat-file blob "FETCH_HEAD:$1") || return 2
+            printf '%s\n' "$blob" | LC_ALL=C awk -v n="$2" -v strict="${3:-0}" '
+              { s = $0; off = 0
+                while ((i = index(s, n)) > 0) {
+                  pre = substr($0, 1, off + i - 1); sub(/[A-Za-z0-9_@+.\/:~%-]*$/, "", pre)
+                  tok = substr($0, length(pre) + 1, off + i - 1 - length(pre))
+                  if (tok !~ /(https?|ftp):\/\//) { l = $0; sub(/^[ \t]+/, "", l)
+                    # a flag line (`--config docs/x.md`) is code; only `-- ` / `--` alone is an SQL comment
+                    if ((l ~ /^(\/\/go:|#\[|#!|#include|#embed|#import)/ || l !~ /^(\/\/|#|\* |\*\/|\*$|\/\*|-- |--$|<!--)/) \
+                        && (strict == 0 || $0 ~ /go:embed|include_str!|include_bytes!|ReadFile|readFile|read_text|open\(|fopen|file_get_contents|File\.read|COPY|ADD/)) { found = 1; exit } }
+                  off += i + length(n) - 1; s = substr(s, i + length(n)) } }
+              END { exit !found }' || rc=$?
+            [ "$rc" -le 1 ] || return 2
+            return "$rc"
+          }
+          # Does a non-doc tracked file read any of the candidate docs? 0 = no, 1 = yes (why says
+          # which), 2 = the scan itself failed. Any non-zero means full CI. git grep -z: the path is
+          # NUL-terminated, so a ':' in a path cannot mis-cut it (NULs cannot live in a variable, hence the file).
+          ref_scan() {
+            local pats="$scratch/pats" out="$scratch/hits" f b pth m t bn dir stem p rc=0 lm start=$SECONDS
+            declare -A seen
+            : > "$pats"
+            for f in "$@"; do
+              b=${f##*/}
+              case "$b" in
+                *.*) printf '%s\n%s\n' "$f" "$b" >> "$pats" ;;
+                *) printf '%s\n' "$f" >> "$pats" ;; # dotless (LICENSE, docs/CNAME): full path only, and only on a read directive
+              esac
+            done
+            # (1) literal: the full path or the basename as a whole word. The basename is what
+            # filepath.Join(root, "docs", "x.md") and read('DESIGN.md') leave in the source.
+            git -C "$scratch" grep -I -z -w -F -o -f "$pats" FETCH_HEAD > "$out" || rc=$?
+            [ "$rc" -le 1 ] || { why="reference scan failed (git grep rc $rc)"; return 2; }
+            while IFS= read -r -d '' pth && IFS= read -r m; do
+              src=${pth#FETCH_HEAD:}
+              [ -z "${seen[$src|$m]:-}" ] || continue
+              seen[$src|$m]=1
+              [ $((SECONDS - start)) -lt 90 ] || { why="reference scan exceeded 90s"; return 2; }
+              is_doc "$src" && continue
+              vendored "$src" && continue
+              ignore_file "$src" && continue
+              pkg_manifest "$src" && community_file "${m##*/}" && continue
+              release_file "$m" && release_reader "$src" && continue
+              case "${m##*/}" in *.*) lm=0 ;; *) lm=1 ;; esac
+              live_mention "$src" "$m" "$lm" && lm=0 || lm=$?
+              case "$lm" in 0) ;; 1) continue ;; *) why="live-mention check failed for $src"; return 2 ;; esac
+              why="$m treated as code: referenced by $src"
+              return 1
+            done < "$out"
+            # (2) glob: embed/glob patterns with a literal stem (skills/d10-*.md) or a literal
+            # directory (skills/*.md). Bare `*.md` / `**/*.md` come from ignore files, linters and
+            # --include flags and would make every doc code: ignored, covered by --not-doc.
+            rc=0
+            git -C "$scratch" grep -I -z -o -E -e '[A-Za-z0-9_@+./*?-]*[*?][A-Za-z0-9_@+./*?-]*[.]mdx?' FETCH_HEAD > "$out" || rc=$?
+            [ "$rc" -le 1 ] || { why="glob scan failed (git grep rc $rc)"; return 2; }
+            while IFS= read -r -d '' pth && IFS= read -r t; do
+              src=${pth#FETCH_HEAD:}
+              [ -z "${seen[$src|$t]:-}" ] || continue
+              seen[$src|$t]=1
+              is_doc "$src" && continue
+              vendored "$src" && continue
+              bn=${t##*/}; dir=
+              case "$t" in */*) dir=${t%/*} ;; esac
+              stem=${bn//[*?]/}; stem=${stem%.mdx}; stem=${stem%.md}
+              if [ -z "$stem" ]; then
+                case "$dir" in "" | *[*?]*) continue ;; esac
+              fi
+              for p in "$@"; do
+                case "$p" in
+                  $t | */$t)
+                    live_mention "$src" "$t" 0 && lm=0 || lm=$?
+                    case "$lm" in 0) ;; 1) break ;; *) why="live-mention check failed for $src"; return 2 ;; esac
+                    why="$t treated as code: glob in $src matches $p"
+                    return 1 ;;
+                esac
+              done
+              [ $((SECONDS - start)) -lt 90 ] || { why="reference scan exceeded 90s"; return 2; }
+            done < "$out"
+            return 0
+          }
+          # --- the merged PR behind a pushed commit ---------------------------------------------------
+          # GitHub empties `pull_requests[]` on a run once its PR is merged, so a post-merge lookup
+          # never goes through a run: it goes commit -> PR here, and PR head -> run below.
+          PRJ=
+          merged_pr() { # PRJ = the one merged PR whose merge commit is $AFTER and whose base is the default branch
+            local resp n
+            resp=$(api "$API/repos/$REPO/commits/$AFTER/pulls?per_page=100") || { why="commit-pulls API error"; return 1; }
+            PRJ=$(jq -c --arg d "$DEFAULT_BRANCH" --arg s "$AFTER" '[.[] | select(.merged_at != null and .merge_commit_sha == $s and .base.ref == $d)]' <<<"$resp") || { why="unreadable commit-pulls answer"; return 1; }
+            n=$(jq -r 'length' <<<"$PRJ") || { why="unreadable commit-pulls answer"; return 1; }
+            # a full page may hide a second match on the next one: uniqueness cannot be shown
+            [ "$(jq -r 'length' <<<"$resp")" -lt 100 ] || { why="commit-pulls page is full (uniqueness unproven)"; return 1; }
+            [ "$n" = 1 ] || { why="$n merged PRs have the pushed commit as merge commit"; return 1; }
+            PRJ=$(jq -c '.[0]' <<<"$PRJ") || { why="unreadable commit-pulls answer"; return 1; }
+          }
+          release_ctx() { # 0 only for a release-please PR from this repo, or the push that merged one
+            case "$EVENT" in
+              pull_request)
+                [ "${HEAD_REF#release-please--}" != "$HEAD_REF" ] || { why="release file in a PR that is not a release-please PR"; return 1; }
+                [ "$HEAD_REPO" = "$REPO" ] || { why="release PR from a fork"; return 1; }
+                return 0 ;;
+              push)
+                [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ] || { why="release push to $REF, not the default branch"; return 1; }
+                merged_pr || return 1
+                jq -e --arg r "$REPO" '(.head.ref | startswith("release-please--")) and .head.repo.full_name == $r' <<<"$PRJ" >/dev/null || { why="release file in a push that is not a release-please merge"; return 1; }
+                return 0 ;;
+            esac
+            why="release file on event $EVENT"; return 1
+          }
+          cands=()
+          classify() { # 0 only when every changed path is a doc nothing reads, or a release file of a release PR
+            local f has_rel=false rc=0
+            touched || { why=${why:-listing failed}; return 1; }
+            [ -n "${LIST//$'\n'/}" ] || { why="no changed paths"; return 1; }
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              if product_path "$f"; then why="code path (product, not a doc): $f"; return 1
+              elif is_doc "$f"; then cands+=("$f")
+              elif release_file "$f"; then has_rel=true; cands+=("$f")
+              else why="code path: $f"; return 1; fi
+            done <<<"$LIST"
+            reason=docs_only
+            if [ "$has_rel" = true ]; then release_ctx || return 1; reason=release_only; fi
+            if [ "${#cands[@]}" -gt 0 ]; then
+              ref_tree || { why=${why:-tree fetch failed}; return 1; }
+              plain_files || { why=${why:-git mode check failed}; return 1; }
+              ref_scan "${cands[@]}" || rc=$?
+              [ "$rc" -eq 0 ] || { why=${why:-reference scan failed}; return 1; }
+            fi
+            why="${#cands[@]} doc paths, none read by code"
+            [ "$has_rel" != true ] || why="release PR: ${#cands[@]} doc and release paths, none read by code"
+            return 0
+          }
+          # --- tested tree: a push whose tree a green PR run already tested -------------------------
+          tested_tree() { # 0 only on a complete proof; every missing datum or API error is non-zero
+            local c pc hc pcm ptree htree par head head_ref wf resp run rid att rdate num n gj ok
+            [ "$TREE_SKIP" = 1 ] || { why="tree skip is off for this repo"; return 1; }
+            [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ] || { why="push to $REF, not the default branch"; return 1; }
+            merged_pr || return 1
+            jq -e --arg r "$REPO" '.head.repo.full_name == $r' <<<"$PRJ" >/dev/null || { why="PR head is in a fork"; return 1; }
+            head=$(jq -r '.head.sha // empty' <<<"$PRJ"); head_ref=$(jq -r '.head.ref // empty' <<<"$PRJ")
+            { [ -n "$head" ] && [ -n "$head_ref" ]; } || { why="PR has no head sha or ref"; return 1; }
+            c=$(api "$API/repos/$REPO/git/commits/$AFTER") || { why="commit API error (pushed)"; return 1; }
+            [ "$(jq -r '.parents | length' <<<"$c")" = 1 ] || { why="pushed commit does not have exactly one parent"; return 1; }
+            par=$(jq -r '.parents[0].sha // empty' <<<"$c"); ptree=$(jq -r '.tree.sha // empty' <<<"$c")
+            hc=$(api "$API/repos/$REPO/git/commits/$head") || { why="commit API error (PR head)"; return 1; }
+            htree=$(jq -r '.tree.sha // empty' <<<"$hc")
+            { [ -n "$par" ] && [ -n "$ptree" ] && [ "$ptree" = "$htree" ]; } || { why="pushed tree differs from the PR head tree (PR was behind its base)"; return 1; }
+            pc=$(api "$API/repos/$REPO/compare/$par...$head?per_page=1") || { why="compare API error"; return 1; }
+            case "$(jq -r '.status // empty' <<<"$pc")" in ahead | identical) ;; *) why="PR head does not contain the parent of the pushed commit"; return 1 ;; esac
+            # A pull_request run checks out GitHub's synthetic merge commit of the head with the PR's BASE,
+            # and the API does not expose that sha. So the run is tied to this PR and to the default branch
+            # by what can be read: (a) no other PR was ever opened from the head branch (a run for the same
+            # head against another base would pass every check below), (b) this PR's base was never
+            # retargeted, (c) the run postdates the parent commit it would have been merged with.
+            num=$(jq -r '.number // empty' <<<"$PRJ"); [[ $num =~ ^[0-9]+$ ]] || { why="PR has no number"; return 1; }
+            resp=$(api "$API/repos/$REPO/pulls?state=all&head=$(jq -rn --arg o "${REPO%%/*}" --arg b "$head_ref" '"\($o):\($b)" | @uri')&per_page=100") || { why="head-branch pulls API error"; return 1; }
+            n=$(jq -r --argjson n "$num" --arg d "$DEFAULT_BRANCH" 'if type == "array" and length == 1 and .[0].number == $n and .[0].base.ref == $d then "ok" else "no" end' <<<"$resp") || { why="unreadable head-branch pulls answer"; return 1; }
+            [ "$n" = ok ] || { why="the head branch $head_ref belongs to more than PR #$num (a run may have tested another base)"; return 1; }
+            resp=$(api "$API/repos/$REPO/issues/$num/timeline?per_page=100") || { why="timeline API error"; return 1; }
+            n=$(jq -r 'if type == "array" and length < 100 then ([.[] | select(.event == "base_ref_changed")] | length | tostring) else "unproven" end' <<<"$resp") || { why="unreadable timeline answer"; return 1; }
+            [ "$n" = 0 ] || { why="PR #$num timeline: base retargeted or page full ($n)"; return 1; }
+            wf=${WF_REF#*/.github/workflows/}; wf=${wf%%@*}
+            { [ -n "$wf" ] && [ "$wf" != "$WF_REF" ]; } || { why="workflow file unknown ($WF_REF)"; return 1; }
+            # the newest pull_request run (highest run id) of THIS workflow file on the PR head, from a
+            # complete answer (never through pull_requests[], which GitHub empties once the PR is merged)
+            resp=$(api "$API/repos/$REPO/actions/workflows/$wf/runs?event=pull_request&head_sha=$head&per_page=100") || { why="runs API error"; return 1; }
+            n=$(jq -r '(.total_count | type) == "number" and (.workflow_runs | type) == "array" and .total_count == (.workflow_runs | length) and (.workflow_runs | length) < 100' <<<"$resp") || { why="unreadable runs answer"; return 1; }
+            [ "$n" = true ] || { why="runs answer is incomplete (total_count missing or page full)"; return 1; }
+            run=$(jq -c --arg h "$head" --arg b "$head_ref" --arg r "$REPO" '[.workflow_runs[] | select(.head_sha == $h and .head_branch == $b and .event == "pull_request" and .head_repository.full_name == $r)] | max_by(.id) // empty' <<<"$resp") || { why="unreadable runs answer"; return 1; }
+            [ -n "$run" ] || { why="no pull_request run on the PR head $head"; return 1; }
+            jq -e '.status == "completed" and .conclusion == "success" and (.run_attempt | type) == "number" and (.created_at | type) == "string"' <<<"$run" >/dev/null || { why="newest PR run on $head is not a completed success with an attempt number"; return 1; }
+            rid=$(jq -r '.id' <<<"$run"); att=$(jq -r '.run_attempt' <<<"$run"); rdate=$(jq -r '.created_at' <<<"$run")
+            pcm=$(api "$API/repos/$REPO/git/commits/$par") || { why="commit API error (parent)"; return 1; }
+            n=$(jq -r --arg r "$rdate" '((.committer.date // "") | fromdateiso8601) <= ($r | fromdateiso8601)' <<<"$pcm" 2>/dev/null) || { why="parent commit date unreadable"; return 1; }
+            [ "$n" = true ] || { why="the parent commit is newer than PR run $rid: it tested an older base"; return 1; }
+            # jobs of exactly the selected attempt, complete (total_count present and equal to what was read)
+            resp=$(api "$API/repos/$REPO/actions/runs/$rid/attempts/$att/jobs?per_page=100") || { why="jobs API error"; return 1; }
+            gj=$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<<"$GATE_JOBS") || { why="unreadable gate job list"; return 1; }
+            # every gate job succeeded, matched by its EXACT display name: a skipped job satisfies a check,
+            # it is not a test, and a matrix subset (or a prefix) is not the job that runs after the merge
+            ok=$(jq -r --argjson g "$gj" --argjson a "$att" --argjson r "$rid" '(.jobs // null) as $j | .total_count as $t
+              | if ($g | length) == 0 or ($j | type) != "array" or ($t | type) != "number" or $t != ($j | length) or ($j | any(.run_attempt != $a or .run_id != $r)) then "incomplete"
+                else ([$g[] as $n | [$j[] | select(.name == $n)] | (length > 0 and all(.conclusion == "success"))] | all) | tostring end' <<<"$resp") || { why="unreadable jobs answer"; return 1; }
+            [ "$ok" = true ] || { why="PR run $rid attempt $att: not every gate job succeeded ($ok)"; return 1; }
+            why="tree ${ptree:0:12} passed in PR run $rid on head ${head:0:12}"
+            return 0
+          }
+          skip=false
+          reason=none
+          detail=
+          if classify; then
+            skip=true; detail=$why
+          else
+            detail=$why; why=; reason=none
+            if [ "$EVENT" = push ] && tested_tree; then
+              skip=true; reason=tested_tree; detail=$why
+            elif [ "$EVENT" = push ]; then
+              detail="$detail; tree: $why"
+            fi
+          fi
+          { echo "skip=$skip"; echo "reason=$reason"; echo "docs_only=$skip"; } >> "$GITHUB_OUTPUT"
+          echo "skip=$skip reason=$reason detail=${detail:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  preflight:
+    needs: [docs-scope]
+    if: ${{ !cancelled() && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 53
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # go.mod pins go 1.27.3; setup-go resolves it exactly through
+      # go-version-file (1.27.3 is present in actions/go-versions).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # #53: gostall — static analysis for lock-order inversions, missing
+      # unlocks, WaitGroup misuse, channel deadlocks, livelocks, starvation.
+      # gostall v1.0.0 pins an old golang.org/x/tools that cannot load Go 1.27
+      # stdlib packages ("package "sync" without types was imported"), so it is
+      # built in a throwaway module with x/tools raised to a release that reads
+      # Go 1.27 export data. gostall itself stays at v1.0.0. The skip check
+      # tests both versions so a binary built against the old x/tools is
+      # rebuilt.
+      - name: Ensure gostall v1.0.0 (pinned, x/tools v0.52.0)
+        run: |
+          set -euo pipefail
+          GOBIN="$(go env GOPATH)/bin"
+          info="$(go version -m "$GOBIN/gostall" 2>/dev/null || true)"
+          if ! grep -q "erfanmomeniii/gostall.*v1.0.0" <<<"$info" \
+            || ! grep -q "golang.org/x/tools.*v0.52.0" <<<"$info"; then
+            build="$(mktemp -d)"
+            (
+              cd "$build"
+              go mod init gostallbuild
+              go get github.com/erfanmomeniii/gostall/cmd/gostall@v1.0.0 golang.org/x/tools@v0.52.0
+              GOBIN="$GOBIN" go install github.com/erfanmomeniii/gostall/cmd/gostall
+            )
+          fi
+
+      - name: make preflight
+        run: make preflight
+
+      - name: golangci-lint (only new issues vs origin/main)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          args: --timeout=30m --new-from-merge-base=origin/main ./...
+          install-mode: binary

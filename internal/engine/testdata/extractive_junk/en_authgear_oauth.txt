@@ -1,0 +1,14 @@
+[Published: 2023-08-30T13:51:45.552Z | Lang: en_US]
+How OAuth 2.0 Works: A Developer's Guide (2026)
+Every time you click “Sign in with Google” or connect a third-party app to your GitHub account, OAuth 2.0 is running behind the scenes. It’s the protocol that lets users grant apps access to their data — without handing over their password.
+
+In this guide, you’ll learn exactly how OAuth 2.0 works: the authorization flow step by step, what the different grant types are for, how it compares to OIDC and JWT, and when to use each.
+
+## What Is OAuth 2.0?
+
+OAuth 2.0 is an open authorization framework that allows a user to grant a third-party application limited access to their account on another service — without sharing their password.
+
+Think of it like a hotel key card system. Instead of giving a guest your master key (your password), the hotel (authorization server) issues a temporary key card (access token) that only opens specific doors (scopes) for a limited time.
+
+OAuth 2.0 is authorization, not authentication. It answers “what can this app access?” — not “who is this user?” (That’s what OpenID Connect adds on top.)
+

@@ -1,0 +1,53 @@
+{
+ "_comment": "Word lists behind the retrieval furniture detectors (internal/engine/fetch_clean.go). Loaded via FURNITURE_VOCAB_PATH; a missing/invalid file or an empty list falls back to the built-in copy for that list. engagement_words: social-UI counter vocabulary — a line is furniture only when EVERY word on it is in this list (digits/emoji ignored). wiki_project_words + encyclopedia_words: substrings for the wiki site-banner detector (both must hit the same line). html_attr_words: attribute names for the leaked 'attr = value' fragment detector (decorative attrs only — width/height are legit prose assignments). template_namespaces + references_headings: MediaWiki namespace/section words compiled into the template-section and references-tail regexes.",
+ "engagement_words": [
+  "лайк", "лайки", "лайкнуть", "нравится", "мне",
+  "поделиться", "поделились", "показать", "список",
+  "поделившихся", "отметившихся", "комментарии", "комментарий",
+  "комментариев", "репост", "подписаться", "подписчики",
+  "подписчик", "подписчика", "подписчиков",
+  "просмотры", "просмотров", "ответить", "ответы",
+  "смотреть", "позже", "пожаловаться", "нарушение",
+  "авторских", "прав", "топ", "в",
+  "месяц", "месяца", "месяцев", "неделю", "недели",
+  "назад", "день", "дня", "дней", "час", "часа", "часов",
+  "минута", "минуты", "минут", "секунда", "секунды", "секунд",
+  "год", "года", "лет", "сегодня", "вчера",
+  "like", "likes", "share", "shares", "shared",
+  "repost", "retweet", "comment", "comments",
+  "reply", "replies", "subscribe", "subscribed",
+  "subscribers", "followers", "views", "reactions",
+  "watch", "later", "report", "top", "ago",
+  "and", "more", "und", "weitere", "и", "ещё", "et", "plus"
+ ],
+ "wiki_project_words": [
+  "wikipedi", "википеди", "wikisource", "викитека", "wiktionar",
+  "викисловар", "wikivoyage", "викигид", "wikidata", "викиданные",
+  "wikinews", "викиновост"
+ ],
+ "encyclopedia_words": [
+  "encyclo", "encyklo", "enzyklo", "enciclo", "enciklo",
+  "ensiklo", "entsüklo", "ansiklo", "tietosana",
+  "энцикло", "енцикло", "энцыкло", "донишном",
+  "εγκυκλο", "ენციკლოპ", "հանրագիտ", "אנציקלופ",
+  "موسوع", "百科", "ज्ञानकोश"
+ ],
+ "html_attr_words": [
+  "style", "class", "align", "valign", "bgcolor",
+  "colspan", "rowspan", "cellpadding", "cellspacing", "role"
+ ],
+ "template_namespaces": [
+  "template", "шаблон", "plantilla", "modèle", "vorlage", "sjabloon",
+  "szablon", "predloga", "predložak", "mall", "templat", "ŝablono",
+  "πρότυπο", "mavzunomi"
+ ],
+ "references_headings": [
+  "references", "notes", "citations", "bibliography", "footnotes",
+  "литература", "примечания", "источники", "комментарии",
+  "literatur", "weblinks", "einzelnachweise", "quellen",
+  "bibliographie", "sources", "bibliografía", "referencias",
+  "fuentes", "bibliografia", "riferimenti", "fonti",
+  "literatuur", "bronnen", "przypisy", "źródła",
+  "referências", "kaynakça", "viitteet", "lähteet"
+ ]
+}

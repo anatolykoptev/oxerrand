@@ -1,0 +1,7 @@
+{
+  "point_coverage": 0.496,
+  "tolerance": 0.104,
+  "measured_at": "2026-11-13",
+  "source_runs": 34,
+  "note": "Median point coverage (covered points / total points over judged cases) of 34 valid past nightly eval runs, GitHub run ids 38005588695..43483730707 (2026-10-09..2026-11-13); 2 further runs died on the ci-lock queue budget before the eval started and were dropped. Run-to-run sd 0.052; tolerance = 2 x sd = 0.104. Floor = 0.392. Ratchet: raise after a measured improvement, never lower without the owner. See docs/eval.md."
+}

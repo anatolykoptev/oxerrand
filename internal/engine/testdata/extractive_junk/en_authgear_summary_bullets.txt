@@ -1,0 +1,8 @@
+## Summary
+
+Here’s what you need to remember about how OAuth 2.0 works:
+
+* OAuth 2.0 delegates access — users grant apps permission to act on their behalf without sharing passwords
+* The Authorization Code + PKCE flow is the correct choice for almost all user-facing apps in 2026
+* Access tokens are short-lived; refresh tokens let you get new ones silently
+* OAuth 2.0 handles authorization; add OIDC (`scope=openid`) if you also need authentication
