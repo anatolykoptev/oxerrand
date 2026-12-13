@@ -97,7 +97,7 @@ jobs:
           context: .
           platforms: linux/arm64
           push: true
-          build-args: VERSION=${{ needs.release-please.outputs.tag_name }}
+          build-args: VERSION=${{ needs.release-please.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=AGPL-3.0-only
